@@ -1,0 +1,259 @@
+name: build-screenshot
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/shot/app app/src/main/res/xml app/src/main/res/values
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'shot'
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2'
+          }
+          android {
+              namespace 'com.shot.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.shot.app'
+                  minSdk 30
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="@string/app_name"
+                  android:icon="@android:drawable/ic_menu_camera"
+                  android:supportsRtl="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".ShotService"
+                      android:label="@string/app_name"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/service" />
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">مصور الشاشة</string>
+              <string name="service_desc">يصور الشاشة عند الضغط على زر الرجل الصغير ويحفظ الصورة في الاستوديو</string>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/xml/service.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagRequestAccessibilityButton"
+              android:canTakeScreenshot="true"
+              android:description="@string/service_desc" />
+          EOF
+
+          cat > app/src/main/java/com/shot/app/MainActivity.java <<'EOF'
+          package com.shot.app;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setGravity(Gravity.CENTER);
+                  box.setPadding(60, 60, 60, 60);
+                  box.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
+                  TextView text = new TextView(this);
+                  text.setTextSize(20);
+                  text.setGravity(Gravity.CENTER);
+                  text.setText("مصور الشاشة\n\n1. اضغط الزر في الأسفل\n2. اختر: التطبيقات المثبتة\n3. فعّل: مصور الشاشة\n4. اضغط على الرجل الصغير لتصوير الشاشة\n");
+
+                  Button button = new Button(this);
+                  button.setText("فتح إعدادات إمكانية الوصول");
+                  button.setOnClickListener(v ->
+                          startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+
+                  box.addView(text);
+                  box.addView(button);
+                  setContentView(box);
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/shot/app/ShotService.java <<'EOF'
+          package com.shot.app;
+
+          import android.accessibilityservice.AccessibilityButtonController;
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.ContentResolver;
+          import android.content.ContentValues;
+          import android.graphics.Bitmap;
+          import android.hardware.HardwareBuffer;
+          import android.net.Uri;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.MediaStore;
+          import android.view.Display;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.Toast;
+
+          import java.io.OutputStream;
+
+          public class ShotService extends AccessibilityService {
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private boolean busy = false;
+
+              private final AccessibilityButtonController.AccessibilityButtonCallback callback =
+                      new AccessibilityButtonController.AccessibilityButtonCallback() {
+                          @Override
+                          public void onClicked(AccessibilityButtonController controller) {
+                              if (busy) return;
+                              busy = true;
+                              handler.postDelayed(ShotService.this::capture, 500);
+                          }
+                      };
+
+              @Override
+              protected void onServiceConnected() {
+                  getAccessibilityButtonController().registerAccessibilityButtonCallback(callback);
+              }
+
+              private void capture() {
+                  takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
+                      @Override
+                      public void onSuccess(ScreenshotResult result) {
+                          busy = false;
+                          HardwareBuffer buffer = result.getHardwareBuffer();
+                          Bitmap hard = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                          Bitmap image = hard == null ? null : hard.copy(Bitmap.Config.ARGB_8888, false);
+                          buffer.close();
+                          if (image != null && save(image)) {
+                              show("تم حفظ الصورة في الاستوديو");
+                          } else {
+                              show("تعذر حفظ الصورة");
+                          }
+                      }
+
+                      @Override
+                      public void onFailure(int errorCode) {
+                          busy = false;
+                          show("تعذر التصوير، رمز الخطأ: " + errorCode);
+                      }
+                  });
+              }
+
+              private boolean save(Bitmap image) {
+                  ContentValues values = new ContentValues();
+                  values.put(MediaStore.Images.Media.DISPLAY_NAME, "shot_" + System.currentTimeMillis() + ".png");
+                  values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                  values.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Screenshots");
+
+                  ContentResolver resolver = getContentResolver();
+                  Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                  if (uri == null) return false;
+
+                  try (OutputStream out = resolver.openOutputStream(uri)) {
+                      return out != null && image.compress(Bitmap.CompressFormat.PNG, 100, out);
+                  } catch (Exception e) {
+                      resolver.delete(uri, null, null);
+                      return false;
+                  }
+              }
+
+              private void show(String message) {
+                  Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+              }
+
+              @Override
+              public void onAccessibilityEvent(AccessibilityEvent event) {
+              }
+
+              @Override
+              public void onInterrupt() {
+              }
+
+              @Override
+              public void onDestroy() {
+                  getAccessibilityButtonController().unregisterAccessibilityButtonCallback(callback);
+                  handler.removeCallbacksAndMessages(null);
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshot-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
